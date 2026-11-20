@@ -127,11 +127,10 @@ pub const Substitution = struct {
         }
     }
 
-    pub fn merge(self: *@This(), other: @This()) error{OutOfMemory}!void {
-        var other_map_iterator = other.map.iterator();
-        while (other_map_iterator.next()) |entry| {
-            try self.update(entry.key_ptr.*, entry.value_ptr.*);
-        }
+    pub fn print(self: *@This(), allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        _ = self;
+        _ = allocator;
+
     }
 
     // unification
@@ -199,20 +198,34 @@ pub const Substitution = struct {
                             // t0 is subtype of t1
                             // so we use public members of t1
 
-                            const obj_next = ast.findObject(t1.object, env) catch unreachable;
-                            for (obj_next.public_parameters) |param| {
-                                var temp_arena: std.heap.ArenaAllocator = .init(s.allocator);
-                                defer temp_arena.deinit();
+                            switch (t1) {
+                                .number => {
+                                    try s.update(p0, v1);
+                                    return true;
+                                },
+                                .object => |obj_name| {
+                                    const obj_next = ast.findObject(obj_name, env) catch unreachable;
+                                    
+                                    if (obj_next.public_parameters.len == 0) {
+                                        try s.update(p0, v1);
+                                        return true;
+                                    }
 
-                                const p0_ext = try std.mem.concat(temp_arena.allocator(), []const u8, &.{ p0, &.{param.name} });
-                                const p1_ext = try std.mem.concat(temp_arena.allocator(), []const u8, &.{ p1, &.{param.name} });
-                                if (try s.unify(.{ .path = p0_ext }, .{ .path = p1_ext }, obj, env)) {
-                                    continue;
-                                } else {
-                                    return false;
+                                    for (obj_next.public_parameters) |param| {
+                                        var temp_arena: std.heap.ArenaAllocator = .init(s.allocator);
+                                        defer temp_arena.deinit();
+
+                                        const p0_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p0, &.{param.name} });
+                                        const p1_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p1, &.{param.name} });
+                                        if (try s.unify(.{ .path = p0_ext }, .{ .path = p1_ext }, obj, env)) {
+                                            continue;
+                                        } else {
+                                            return false;
+                                        }
+                                    }
+                                    return true;
                                 }
                             }
-                            return true;
                         } else if (typechecker.isSubtype(t1, t0, env) catch unreachable) {
                             // p1 is subtype of p0 (guaranteed by typechecker)
                             return try s.unify(v1, v0, obj, env); // swap arguments to avoid duplicate code
@@ -223,6 +236,80 @@ pub const Substitution = struct {
                 }
             },
         }
+    }
+
+    pub fn merge(self: *@This(), other: @This(), obj: ast.Object, env: ast.Program) error{OutOfMemory}!bool {
+        var other_map_iterator = other.map.iterator();
+        var successful_merge = true;
+        while (other_map_iterator.next()) |entry| {
+            successful_merge = successful_merge and try self.unify(.{.path = entry.key_ptr.*}, entry.value_ptr.*, obj, env);
+        }
+
+        return successful_merge;
+    }
+
+    pub fn prependVariablePath(self: *@This(), v: ast.Variable) error{OutOfMemory}!void {
+        const own_v = try self.arena.allocator().dupe(u8, v);
+
+        // hashmap from old allocated path two new allocated path
+        var new_allocated_paths: std.HashMap(ast.VariablePath, ast.VariablePath, VariablePathContext, std.hash_map.default_max_load_percentage) = .init(self.allocator);
+
+        // new map with renamed values
+        // cannot modify default map in-place b/c invalidates iterator
+        var new_map: std.HashMap(ast.VariablePath, ast.Value, VariablePathContext, std.hash_map.default_max_load_percentage) = .init(self.allocator);
+
+        var it = self.map.iterator();
+        while (it.next()) |e| {
+            // internalize the new key
+            var new_key: ast.VariablePath = undefined;
+            if (new_allocated_paths.get(e.key_ptr.*)) |found_key_path| {
+                new_key = found_key_path;
+            } else {
+                new_key = try std.mem.concat(self.arena.allocator(), ast.Variable, &.{ &.{own_v}, e.key_ptr.* });
+                try new_allocated_paths.put(e.key_ptr.*, new_key);
+            }
+
+            // internalize the new value
+            var new_val: ast.Value = undefined;
+            switch (e.value_ptr.*) {
+                .number => new_val = e.value_ptr.*,
+                .path => |p| {
+                    if (new_allocated_paths.get(p)) |found_val_path| {
+                        new_val = .{.path = found_val_path};
+                    } else {
+                        const new_val_path = try std.mem.concat(self.arena.allocator(), ast.Variable, &.{ &.{own_v}, p });
+                        try new_allocated_paths.put(p, new_val_path);
+                        new_val = .{.path = new_val_path};
+
+                    }
+                }
+            }
+
+            // use the new paths
+            try new_map.put(new_key, new_val);
+            
+        }
+
+        // swap out the maps
+        self.map.deinit();
+        self.map = new_map;
+        
+    }
+
+    pub fn toString(self: @This(), allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        var it = self.map.iterator();
+        var full = try allocator.alloc(u8, 0);
+        while (it.next()) |e| {
+            const key_string = try ast.variablePathToString(e.key_ptr.*, allocator);
+            defer allocator.free(key_string);
+            const val_string = try ast.valueToString(e.value_ptr.*, allocator);
+            defer allocator.free(val_string);
+            const next = try std.fmt.allocPrint(allocator, "{s} {s}: {s},", .{full, key_string, val_string});
+            allocator.free(full);
+            full = next;
+        }
+
+        return full;
     }
 };
 
@@ -244,6 +331,8 @@ pub const SubstitutionStreamIterator = struct {
 
 pub const SubstitutionStream = struct {
     list: std.DoublyLinkedList,
+
+    // basic functionality
 
     pub const init: @This() = .{ .list = .{ .first = null, .last = null } };
 
@@ -272,12 +361,12 @@ pub const SubstitutionStream = struct {
         self.list.concatByMoving(&other.list);
     }
 
-    pub fn iterator(self: *@This()) SubstitutionStreamIterator {
+    pub fn iterator(self: @This()) SubstitutionStreamIterator {
         const it: SubstitutionStreamIterator = .{ .node = self.list.first };
         return it;
     }
 
-    pub fn dupe(self: *@This(), allocator: std.mem.Allocator) error{OutOfMemory}!@This() {
+    pub fn dupe(self: @This(), allocator: std.mem.Allocator) error{OutOfMemory}!@This() {
         var new: @This() = .init;
 
         var self_it = self.iterator();
@@ -289,7 +378,196 @@ pub const SubstitutionStream = struct {
 
         return new;
     }
+
+    pub fn merge(self: *@This(), other: @This(), obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+
+        var new_st: @This() = .init;
+        
+        var self_it = self.iterator();
+        while (self_it.next()) |self_s| {
+            var other_it = other.iterator();
+            while (other_it.next()) |other_s| {
+                const new_s = try allocator.create(Substitution);
+                new_s.* = try self_s.dupe(allocator);
+                const subst_merge_success = try new_s.*.merge(other_s.*, obj, env);
+                if (subst_merge_success) {
+                    new_st.append(new_s);
+                } else {
+                    new_s.deinit();
+                    allocator.destroy(new_s);
+                }
+            }
+        }
+        self.deinit(allocator);
+        
+        self.* = new_st;
+    }
+
+    pub fn prependVariablePath(self: *@This(), v: ast.Variable) error{OutOfMemory}!void {
+        
+        var self_it = self.iterator();
+        while (self_it.next()) |s| {
+            try s.prependVariablePath(v);
+        }
+    }
+
+    pub fn toString(self: @This(), allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        var self_it = self.iterator();
+        var full = try allocator.alloc(u8, 0);
+        while (self_it.next()) |s| {
+            const s_str = try s.toString(allocator);
+            defer allocator.free(s_str);
+            const next = try std.fmt.allocPrint(allocator, "{s} [{s}],", .{full, s_str});
+            allocator.free(full);
+            full = next;
+        }
+
+        return full;
+    }
+
 };
+
+const Solution = std.StringHashMap(SubstitutionStream);
+
+pub fn deinitSolution(sn: *Solution, allocator: std.mem.Allocator) void {
+    var it = sn.valueIterator();
+    while (it.next()) |st| {
+        st.deinit(allocator);
+    }
+    sn.deinit();
+}
+
+// implementing solver
+
+const SolverError = error{OutOfMemory, ObjectNotFound};
+
+fn constraintEquals(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+    const eqs = c.equals;
+
+    // track what should point to current node, and last node
+    var prev_next_ptr_ptr: *?*std.DoublyLinkedList.Node = &st.list.first;
+    var prev_node_ptr: ?*std.DoublyLinkedList.Node = null;
+
+    var it = st.iterator();
+    while (it.next()) |s| {
+        const unify_success = try s.unify(eqs[0], eqs[1], obj, env);
+
+        if (unify_success) {
+            prev_next_ptr_ptr.* = &s.node;
+            s.node.prev = prev_node_ptr;
+
+            prev_next_ptr_ptr = &s.node.next;
+            prev_node_ptr = &s.node;
+        } else {
+            s.deinit();
+            allocator.destroy(s);
+        }
+    }
+
+    st.list.last = prev_node_ptr;
+
+}
+
+fn applyConstraint(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+
+    switch (c) {
+        .equals => try constraintEquals(st, c, obj, env, allocator),
+    }
+
+}
+
+fn loadChildObject(st: *SubstitutionStream, name: ast.Variable, obj_type: ast.ObjectType, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+
+    if (solutions.get(obj_type)) |child_stream| {
+        var new_child_stream = try child_stream.dupe(allocator);
+        defer new_child_stream.deinit(allocator);
+        try new_child_stream.prependVariablePath(name);
+        try st.merge(new_child_stream, obj_ctx, env,  allocator);
+    } else {
+        return SolverError.ObjectNotFound;
+    }
+
+}
+
+fn loadParameter(st: *SubstitutionStream, param: ast.Parameter, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+    switch (param.type) {
+        .number => {},
+        .object => |ot| {
+            try loadChildObject(st, param.name, ot, solutions, obj_ctx, env, allocator);
+        }
+    }
+}
+
+
+fn solveObject(obj: ast.Object, env: ast.Program, solutions: Solution, allocator: std.mem.Allocator) SolverError!SubstitutionStream {
+
+    var stream: SubstitutionStream = .init;
+    stream.append(try Substitution.create(allocator));
+
+    // load child objects
+    for (obj.public_parameters) |param| {
+        try loadParameter(&stream, param, solutions, obj, env, allocator);
+    }
+    for (obj.private_parameters) |param| {
+        try loadParameter(&stream, param, solutions, obj, env, allocator);
+    }
+
+    // apply this object's constraints from list
+    for (obj.constraints) |c| {
+        try applyConstraint(&stream, c, obj, env, allocator);
+    }
+
+    // apply traits
+    var temp_allocator: std.heap.ArenaAllocator = .init(allocator);
+    defer temp_allocator.deinit();
+
+    for (obj.traits) |t| {
+        // const trait_obj = ast.findObject(t, env) catch return SolverError.ObjectNotFound;
+        const trait_stream = solutions.get(t) orelse return SolverError.ObjectNotFound;
+
+        try stream.merge(trait_stream, obj, env, allocator);
+    }
+
+    return stream;
+    
+}
+
+pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Solution {
+
+    var object_solutions: Solution = .init(allocator);
+
+    std.debug.print("-----\n", .{});
+    for (program) |object| {
+        var stream = try solveObject(object, program, object_solutions, allocator);
+
+        const solution_string = try stream.toString(allocator);
+        defer allocator.free(solution_string);
+        std.debug.print("{s}: {s}\n", .{object.name, solution_string});
+
+        try object_solutions.put(object.name, stream);
+
+        const found_solution_string = object_solutions.get(object.name).?.toString(allocator) catch unreachable;
+        defer allocator.free(found_solution_string);
+    }
+
+    return object_solutions;
+
+}
+
+pub fn solutionToString(solution: Solution, allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+    var it = solution.iterator();
+    var full = try allocator.alloc(u8, 0);
+    while (it.next()) |e| {
+        const key_str = e.key_ptr.*;
+        const val_str = try e.value_ptr.*.toString(allocator);
+        defer allocator.free(val_str);
+        const next = try std.fmt.allocPrint(allocator, "{s}\n{s}: {s};", .{full, key_str, val_str});
+        allocator.free(full);
+        full = next;
+    }
+
+    return full;
+}
 
 // tests
 
@@ -337,21 +615,6 @@ test "Substitution init,update,lookup,dupe" {
     try expect(ast.valuesEqual(try s1.lookup(&.{ "a", "b", "c" }), try s1.lookup(&.{ "d", "e", "f" })));
 }
 
-test "Substitution merge" {
-    var s0: Substitution = .init(std.testing.allocator);
-    defer s0.deinit();
-
-    var s1: Substitution = .init(std.testing.allocator);
-    defer s1.deinit();
-
-    try s0.update(&.{"a"}, .{ .number = 5 });
-    try s1.update(&.{"b"}, .{ .number = 6 });
-
-    try s0.merge(s1);
-
-    try expect(ast.valuesEqual(try s0.lookup(&.{"b"}), .{ .number = 6 }));
-}
-
 test "Substitution unify" {
     var s: Substitution = .init(std.testing.allocator);
     defer s.deinit();
@@ -395,4 +658,59 @@ test "SubstitutionStream" {
     _ = st0_iter.next();
     _ = st0_iter.next();
     try expect(st0_iter.next() == null);
+}
+
+test "Solver" {
+
+    // test junction
+    
+    const empty_solution: Solution = .init(std.testing.allocator);
+    var junction_stream = try solveObject(examples.junction, examples.junction_program, empty_solution, std.testing.allocator);
+    defer junction_stream.deinit(std.testing.allocator);
+    
+    const junction_string = try junction_stream.toString(std.testing.allocator);
+    defer std.testing.allocator.free(junction_string);
+    std.debug.print("junction stream: {s}\n", .{junction_string});
+
+    var junction_solution = try solve(examples.junction_program, std.testing.allocator);
+    defer deinitSolution(&junction_solution, std.testing.allocator);
+
+    const junction_solution_string = try solutionToString(junction_solution, std.testing.allocator);
+    defer std.testing.allocator.free(junction_solution_string);
+    std.debug.print("{s}\n", .{junction_solution_string});
+
+    // test eqnum
+    
+    var eqnum_solution = try solve(examples.eqnum_program, std.testing.allocator);
+    defer deinitSolution(&eqnum_solution, std.testing.allocator);
+
+    const eqnum_solution_string = try solutionToString(eqnum_solution, std.testing.allocator);
+    defer std.testing.allocator.free(eqnum_solution_string);
+    std.debug.print("{s}\n", .{eqnum_solution_string});
+
+    // test eq_junction
+    var eq_junction_solution = try solve(examples.eq_junction_program, std.testing.allocator);
+    defer deinitSolution(&eq_junction_solution, std.testing.allocator);
+
+    const eq_junction_string = try solutionToString(eq_junction_solution, std.testing.allocator);
+    defer std.testing.allocator.free(eq_junction_string);
+    std.debug.print("{s}\n", .{eq_junction_string});
+
+    // test abcdef
+
+    var abcdef_solution = try solve(examples.abcdef_program, std.testing.allocator);
+    defer deinitSolution(&abcdef_solution, std.testing.allocator);
+
+    const abcdef_solution_string = try solutionToString(abcdef_solution, std.testing.allocator);
+    defer std.testing.allocator.free(abcdef_solution_string);
+    std.debug.print("{s}\n", .{abcdef_solution_string});
+
+    // test contradictory traits
+    var contradictory_traits_solution = try solve(examples.contradictory_traits_program, std.testing.allocator);
+    defer deinitSolution(&contradictory_traits_solution, std.testing.allocator);
+
+    const contradictory_traits_solution_string = try solutionToString(contradictory_traits_solution, std.testing.allocator);
+    defer std.testing.allocator.free(contradictory_traits_solution_string);
+    std.debug.print("{s}\n", .{contradictory_traits_solution_string});
+
 }

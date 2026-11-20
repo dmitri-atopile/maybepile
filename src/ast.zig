@@ -53,6 +53,16 @@ pub fn dupeVariablePath(allocator: std.mem.Allocator, vp: VariablePath) error{Ou
     return new_vp;
 }
 
+pub fn variablePathToString(vp: VariablePath, allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+    var full = try allocator.alloc(u8, 0);
+    for (vp) |s| {
+        const next = try std.fmt.allocPrint(allocator, "{s}.{s}", .{full, s});
+        allocator.free(full);
+        full = next;
+    }
+    return full;
+}
+
 // value is either a raw number, or variable path
 // can have a variable path point to a number
 pub const Value = union(enum) {
@@ -74,6 +84,17 @@ pub fn valuesEqual(v0: Value, v1: Value) bool {
                 .path => |p1| return variablePathsEqual(p0, p1),
             }
         },
+    }
+}
+
+pub fn valueToString(v: Value, allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+    switch (v) {
+        .number => |n| {
+            return try std.fmt.allocPrint(allocator, "{}", .{n});
+        },
+        .path => |p| {
+            return try variablePathToString(p, allocator);
+        }
     }
 }
 
@@ -187,4 +208,14 @@ test "valuesEqual" {
 
 test "lookup resistor junction" {
     try expect(typesEqual(try lookupVariablePathType(&.{"0"}, examples.resistor, examples.resistor_square_program), .{ .object = "Junction" }));
+}
+
+test "valueToString" {
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    try expect(std.mem.eql(u8, try valueToString(.{.number = 5.6}, arena.allocator()), "5.6"));
+    try expect(std.mem.eql(u8, try valueToString(.{.path = &.{"abc", "def", "ghi"}}, arena.allocator()), ".abc.def.ghi"));
+
 }

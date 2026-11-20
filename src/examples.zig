@@ -2,7 +2,11 @@ const std = @import("std");
 
 const ast = @import("ast.zig");
 
+// resistor line and square examples
+
 pub const junction: ast.Object = .{ .name = "Junction", .public_parameters = &.{}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{} };
+
+pub const junction_program = &.{junction};
 
 pub const resistor: ast.Object = .{ .name = "Resistor", .public_parameters = &.{ .{ .name = "0", .type = .{ .object = "Junction" } }, .{ .name = "1", .type = .{ .object = "Junction" } }, .{ .name = "resistance", .type = .{ .number = {} } } }, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{} };
 
@@ -58,18 +62,42 @@ pub fn nResistorLine(allocator: std.mem.Allocator, n: u64) !ast.Object {
 
 pub const resistor_square_program: ast.Program = &.{ junction, resistor, resistor_square };
 
+// abcdef example
+
 pub const b: ast.Object = .{ .name = "B", .public_parameters = &.{.{ .name = "c", .type = .{ .number = {} } }}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{} };
 
 pub const a: ast.Object = .{ .name = "A", .public_parameters = &.{.{ .name = "b", .type = .{ .object = "B" } }}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{} };
 
 pub const d: ast.Object = .{ .name = "D", .public_parameters = &.{ .{ .name = "b", .type = .{ .object = "B" } }, .{ .name = "e", .type = .{ .object = "B" } } }, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{"A"} };
 
-pub const f: ast.Object = .{ .name = "P", .public_parameters = &.{
+pub const f: ast.Object = .{ .name = "F", .public_parameters = &.{
     .{ .name = "a", .type = .{ .object = "A" } },
     .{ .name = "d", .type = .{ .object = "D" } },
 }, .private_parameters = &.{}, .constraints = &.{.{ .equals = .{ .{ .path = &.{"a"} }, .{ .path = &.{"d"} } } }}, .traits = &.{} };
 
-pub const abcdef_program = &.{ a, b, d, f };
+pub const abcdef_program = &.{ b, a, d, f };
+
+// simple equals examples
+
+pub const eqnum: ast.Object = .{.name = "Eqnum", .public_parameters = &.{.{.name = "0", .type = .{.number = {}}}, .{.name = "1", .type = .{.number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}}, .traits = &.{}};
+
+pub const eqnum_program = &.{eqnum};
+
+pub const eq_junction: ast.Object = .{.name = "EqJunction", .public_parameters = &.{.{.name = "0", .type = .{.object = "Junction"}}, .{.name = "1", .type = .{.object = "Junction"}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}}, .traits = &.{}};
+
+pub const eq_junction_program = &.{junction, eq_junction};
+
+// contradictory traits
+
+pub const contradictory_a: ast.Object = .{ .name = "ContradictoryA", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.number = 5}}}}, .traits = &.{}};
+pub const contradictory_b: ast.Object = .{ .name = "ContradictoryB", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.number = 6}}}}, .traits = &.{}};
+
+pub const contradictory_traits: ast.Object = .{ .name = "ContradictoryTraits", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{"ContradictoryA", "ContradictoryB"}};
+
+pub const contradictory_traits_program = &.{contradictory_a, contradictory_b, contradictory_traits};
+
+
+// tests
 
 test {
     std.testing.refAllDecls(@This());
