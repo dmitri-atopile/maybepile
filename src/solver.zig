@@ -127,15 +127,9 @@ pub const Substitution = struct {
         }
     }
 
-    pub fn print(self: *@This(), allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        _ = self;
-        _ = allocator;
-
-    }
-
     // unification
 
-    fn normalize(s: *@This(), v: ast.Value, obj: ast.Object, env: ast.Program) error{OutOfMemory}!ast.Value {
+    pub fn normalize(s: *@This(), v: ast.Value, obj: ast.Object, env: ast.Program) error{OutOfMemory}!ast.Value {
         // looks up value if it's a base or concrete value
         // otherwise just returns path
         switch (v) {
@@ -536,13 +530,13 @@ pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Sol
 
     var object_solutions: Solution = .init(allocator);
 
-    std.debug.print("-----\n", .{});
+    // std.debug.print("-----\n", .{});
     for (program) |object| {
         var stream = try solveObject(object, program, object_solutions, allocator);
 
         const solution_string = try stream.toString(allocator);
         defer allocator.free(solution_string);
-        std.debug.print("{s}: {s}\n", .{object.name, solution_string});
+        // std.debug.print("{s}: {s}\n", .{object.name, solution_string});
 
         try object_solutions.put(object.name, stream);
 
@@ -567,6 +561,26 @@ pub fn solutionToString(solution: Solution, allocator: std.mem.Allocator) error{
     }
 
     return full;
+}
+
+// testing utilities
+
+pub const EqualityPattern = []const struct {ast.Value, ast.Value};
+
+/// tests that a set of base-case equality pairs exists somewhere within the solution stream
+pub fn containsEqualityPattern(stream: SubstitutionStream, pattern: EqualityPattern, obj: ast.Object, env: ast.Program) error{OutOfMemory}!bool {
+    var it = stream.iterator();
+    next_substitution: while (it.next()) |s| {
+        for (pattern) |pair| {
+            const v0 = try s.normalize(pair[0], obj, env);
+            const v1 = try s.normalize(pair[1], obj, env);
+            if (! ast.valuesEqual(v0, v1)) {
+                continue :next_substitution;
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 // tests
@@ -667,50 +681,64 @@ test "Solver" {
     const empty_solution: Solution = .init(std.testing.allocator);
     var junction_stream = try solveObject(examples.junction, examples.junction_program, empty_solution, std.testing.allocator);
     defer junction_stream.deinit(std.testing.allocator);
+
+    try expect(junction_stream.list.len() == 1);
     
-    const junction_string = try junction_stream.toString(std.testing.allocator);
-    defer std.testing.allocator.free(junction_string);
-    std.debug.print("junction stream: {s}\n", .{junction_string});
+    // const junction_string = try junction_stream.toString(std.testing.allocator);
+    // defer std.testing.allocator.free(junction_string);
+    // std.debug.print("junction stream: {s}\n", .{junction_string});
 
     var junction_solution = try solve(examples.junction_program, std.testing.allocator);
     defer deinitSolution(&junction_solution, std.testing.allocator);
 
-    const junction_solution_string = try solutionToString(junction_solution, std.testing.allocator);
-    defer std.testing.allocator.free(junction_solution_string);
-    std.debug.print("{s}\n", .{junction_solution_string});
+    // const junction_solution_string = try solutionToString(junction_solution, std.testing.allocator);
+    // defer std.testing.allocator.free(junction_solution_string);
+    // std.debug.print("{s}\n", .{junction_solution_string});
+
+    try expect(junction_solution.get("Junction").?.list.len() == 1);
 
     // test eqnum
     
     var eqnum_solution = try solve(examples.eqnum_program, std.testing.allocator);
     defer deinitSolution(&eqnum_solution, std.testing.allocator);
 
-    const eqnum_solution_string = try solutionToString(eqnum_solution, std.testing.allocator);
-    defer std.testing.allocator.free(eqnum_solution_string);
-    std.debug.print("{s}\n", .{eqnum_solution_string});
+    // const eqnum_solution_string = try solutionToString(eqnum_solution, std.testing.allocator);
+    // defer std.testing.allocator.free(eqnum_solution_string);
+    // std.debug.print("{s}\n", .{eqnum_solution_string});
+
+    try expect(try containsEqualityPattern(eqnum_solution.get("Eqnum").?, &.{.{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}, examples.eqnum, examples.eqnum_program));
 
     // test eq_junction
+
     var eq_junction_solution = try solve(examples.eq_junction_program, std.testing.allocator);
     defer deinitSolution(&eq_junction_solution, std.testing.allocator);
 
-    const eq_junction_string = try solutionToString(eq_junction_solution, std.testing.allocator);
-    defer std.testing.allocator.free(eq_junction_string);
-    std.debug.print("{s}\n", .{eq_junction_string});
+    // const eq_junction_string = try solutionToString(eq_junction_solution, std.testing.allocator);
+    // defer std.testing.allocator.free(eq_junction_string);
+    // std.debug.print("{s}\n", .{eq_junction_string});
+
+    try expect(try containsEqualityPattern(eq_junction_solution.get("EqJunction").?, &.{.{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}, examples.eq_junction, examples.eq_junction_program));
 
     // test abcdef
 
     var abcdef_solution = try solve(examples.abcdef_program, std.testing.allocator);
     defer deinitSolution(&abcdef_solution, std.testing.allocator);
 
-    const abcdef_solution_string = try solutionToString(abcdef_solution, std.testing.allocator);
-    defer std.testing.allocator.free(abcdef_solution_string);
-    std.debug.print("{s}\n", .{abcdef_solution_string});
+    // const abcdef_solution_string = try solutionToString(abcdef_solution, std.testing.allocator);
+    // defer std.testing.allocator.free(abcdef_solution_string);
+    // std.debug.print("{s}\n", .{abcdef_solution_string});
+
+    try expect(try containsEqualityPattern(abcdef_solution.get("F").?, &.{.{.{.path = &.{"a", "b", "c"}}, .{.path = &.{"d", "b", "c"}}}}, examples.f, examples.abcdef_program));
 
     // test contradictory traits
+    //
     var contradictory_traits_solution = try solve(examples.contradictory_traits_program, std.testing.allocator);
     defer deinitSolution(&contradictory_traits_solution, std.testing.allocator);
 
-    const contradictory_traits_solution_string = try solutionToString(contradictory_traits_solution, std.testing.allocator);
-    defer std.testing.allocator.free(contradictory_traits_solution_string);
-    std.debug.print("{s}\n", .{contradictory_traits_solution_string});
+    // const contradictory_traits_solution_string = try solutionToString(contradictory_traits_solution, std.testing.allocator);
+    // defer std.testing.allocator.free(contradictory_traits_solution_string);
+    // std.debug.print("{s}\n", .{contradictory_traits_solution_string});
+    
+    try expect(contradictory_traits_solution.get("ContradictoryTraits").?.list.len() == 0);
 
 }
