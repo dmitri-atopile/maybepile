@@ -66,9 +66,6 @@ pub const Substitution = struct {
                 try new_allocated_paths.put(p_key, p_key);
             }
             switch (entry.value_ptr.*) {
-                .number => {
-                    try new.map.put(p_key, entry.value_ptr.*);
-                },
                 .path => |p| {
                     if (new_allocated_paths.get(p)) |p_new| {
                         try new.map.put(p_key, .{ .path = p_new });
@@ -77,6 +74,9 @@ pub const Substitution = struct {
                         try new_allocated_paths.put(p_new, p_new);
                         try new.map.put(p_key, .{ .path = p_new });
                     }
+                },
+                else => {
+                    try new.map.put(p_key, entry.value_ptr.*);
                 },
             }
         }
@@ -97,6 +97,12 @@ pub const Substitution = struct {
         if (v_op) |v| {
             switch (v) {
                 .number => {
+                    return v;
+                },
+                .boolean => {
+                    return v;
+                },
+                .string => {
                     return v;
                 },
                 .path => |p| {
@@ -137,11 +143,23 @@ pub const Substitution = struct {
                 // nothing to look up
                 return v;
             },
+            .boolean => {
+                return v;
+            },
+            .string => {
+                return v;
+            },
             .path => |p| {
                 const t = ast.lookupVariablePathType(p, obj, env) catch unreachable;
                 switch (t) {
                     .number => {
                         // base type
+                        return try s.lookup(p);
+                    },
+                    .boolean => {
+                        return try s.lookup(p);
+                    },
+                    .string => {
                         return try s.lookup(p);
                     },
                     .object => |name| {
@@ -176,14 +194,35 @@ pub const Substitution = struct {
                         try s.update(p1, v0);
                         return true;
                     },
+                    else => return false,
+                }
+            },
+            .boolean => |b0| {
+                switch (v1) {
+                    .boolean => |b1| {
+                        return b0 == b1;
+                    },
+                    .path => |p1| {
+                        try s.update(p1, v0);
+                        return true;
+                    },
+                    else => return false,
+                }
+            },
+            .string => |s0| {
+                switch (v1) {
+                    .string => |s1| {
+                        return std.mem.eql(u8, s0, s1);
+                    },
+                    .path => |p1| {
+                        try s.update(p1, v0);
+                        return false;
+                    },
+                    else => return false,
                 }
             },
             .path => |p0| {
                 switch (v1) {
-                    .number => {
-                        try s.update(p0, v1);
-                        return true;
-                    },
                     .path => |p1| {
                         const t0 = ast.lookupVariablePathType(p0, obj, env) catch unreachable;
                         const t1 = ast.lookupVariablePathType(p1, obj, env) catch unreachable;
@@ -193,13 +232,9 @@ pub const Substitution = struct {
                             // so we use public members of t1
 
                             switch (t1) {
-                                .number => {
-                                    try s.update(p0, v1);
-                                    return true;
-                                },
                                 .object => |obj_name| {
                                     const obj_next = ast.findObject(obj_name, env) catch unreachable;
-                                    
+
                                     if (obj_next.public_parameters.len == 0) {
                                         try s.update(p0, v1);
                                         return true;
@@ -218,7 +253,11 @@ pub const Substitution = struct {
                                         }
                                     }
                                     return true;
-                                }
+                                },
+                                else => {
+                                    try s.update(p0, v1);
+                                    return true;
+                                },
                             }
                         } else if (typechecker.isSubtype(t1, t0, env) catch unreachable) {
                             // p1 is subtype of p0 (guaranteed by typechecker)
@@ -226,6 +265,10 @@ pub const Substitution = struct {
                         } else {
                             unreachable;
                         }
+                    },
+                    else => {
+                        try s.update(p0, v1);
+                        return true;
                     },
                 }
             },
@@ -236,7 +279,7 @@ pub const Substitution = struct {
         var other_map_iterator = other.map.iterator();
         var successful_merge = true;
         while (other_map_iterator.next()) |entry| {
-            successful_merge = successful_merge and try self.unify(.{.path = entry.key_ptr.*}, entry.value_ptr.*, obj, env);
+            successful_merge = successful_merge and try self.unify(.{ .path = entry.key_ptr.* }, entry.value_ptr.*, obj, env);
         }
 
         return successful_merge;
@@ -266,28 +309,25 @@ pub const Substitution = struct {
             // internalize the new value
             var new_val: ast.Value = undefined;
             switch (e.value_ptr.*) {
-                .number => new_val = e.value_ptr.*,
                 .path => |p| {
                     if (new_allocated_paths.get(p)) |found_val_path| {
-                        new_val = .{.path = found_val_path};
+                        new_val = .{ .path = found_val_path };
                     } else {
                         const new_val_path = try std.mem.concat(self.arena.allocator(), ast.Variable, &.{ &.{own_v}, p });
                         try new_allocated_paths.put(p, new_val_path);
-                        new_val = .{.path = new_val_path};
-
+                        new_val = .{ .path = new_val_path };
                     }
-                }
+                },
+                else => new_val = e.value_ptr.*,
             }
 
             // use the new paths
             try new_map.put(new_key, new_val);
-            
         }
 
         // swap out the maps
         self.map.deinit();
         self.map = new_map;
-        
     }
 
     pub fn toString(self: @This(), allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
@@ -298,7 +338,7 @@ pub const Substitution = struct {
             defer allocator.free(key_string);
             const val_string = try ast.valueToString(e.value_ptr.*, allocator);
             defer allocator.free(val_string);
-            const next = try std.fmt.allocPrint(allocator, "{s} {s}: {s},", .{full, key_string, val_string});
+            const next = try std.fmt.allocPrint(allocator, "{s} {s}: {s},", .{ full, key_string, val_string });
             allocator.free(full);
             full = next;
         }
@@ -374,9 +414,8 @@ pub const SubstitutionStream = struct {
     }
 
     pub fn merge(self: *@This(), other: @This(), obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-
         var new_st: @This() = .init;
-        
+
         var self_it = self.iterator();
         while (self_it.next()) |self_s| {
             var other_it = other.iterator();
@@ -393,12 +432,11 @@ pub const SubstitutionStream = struct {
             }
         }
         self.deinit(allocator);
-        
+
         self.* = new_st;
     }
 
     pub fn prependVariablePath(self: *@This(), v: ast.Variable) error{OutOfMemory}!void {
-        
         var self_it = self.iterator();
         while (self_it.next()) |s| {
             try s.prependVariablePath(v);
@@ -411,14 +449,13 @@ pub const SubstitutionStream = struct {
         while (self_it.next()) |s| {
             const s_str = try s.toString(allocator);
             defer allocator.free(s_str);
-            const next = try std.fmt.allocPrint(allocator, "{s} [{s}],", .{full, s_str});
+            const next = try std.fmt.allocPrint(allocator, "{s} [{s}],", .{ full, s_str });
             allocator.free(full);
             full = next;
         }
 
         return full;
     }
-
 };
 
 const Solution = std.StringHashMap(SubstitutionStream);
@@ -433,7 +470,7 @@ pub fn deinitSolution(sn: *Solution, allocator: std.mem.Allocator) void {
 
 // implementing solver
 
-const SolverError = error{OutOfMemory, ObjectNotFound};
+const SolverError = error{ OutOfMemory, ObjectNotFound };
 
 fn constraintEquals(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
     const eqs = c.equals;
@@ -459,42 +496,35 @@ fn constraintEquals(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object,
     }
 
     st.list.last = prev_node_ptr;
-
 }
 
 fn applyConstraint(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
-
     switch (c) {
         .equals => try constraintEquals(st, c, obj, env, allocator),
     }
-
 }
 
 fn loadChildObject(st: *SubstitutionStream, name: ast.Variable, obj_type: ast.ObjectType, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
-
     if (solutions.get(obj_type)) |child_stream| {
         var new_child_stream = try child_stream.dupe(allocator);
         defer new_child_stream.deinit(allocator);
         try new_child_stream.prependVariablePath(name);
-        try st.merge(new_child_stream, obj_ctx, env,  allocator);
+        try st.merge(new_child_stream, obj_ctx, env, allocator);
     } else {
         return SolverError.ObjectNotFound;
     }
-
 }
 
 fn loadParameter(st: *SubstitutionStream, param: ast.Parameter, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
     switch (param.type) {
-        .number => {},
         .object => |ot| {
             try loadChildObject(st, param.name, ot, solutions, obj_ctx, env, allocator);
-        }
+        },
+        else => {},
     }
 }
 
-
 fn solveObject(obj: ast.Object, env: ast.Program, solutions: Solution, allocator: std.mem.Allocator) SolverError!SubstitutionStream {
-
     var stream: SubstitutionStream = .init;
     stream.append(try Substitution.create(allocator));
 
@@ -523,11 +553,9 @@ fn solveObject(obj: ast.Object, env: ast.Program, solutions: Solution, allocator
     }
 
     return stream;
-    
 }
 
 pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Solution {
-
     var object_solutions: Solution = .init(allocator);
 
     // std.debug.print("-----\n", .{});
@@ -545,7 +573,6 @@ pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Sol
     }
 
     return object_solutions;
-
 }
 
 pub fn solutionToString(solution: Solution, allocator: std.mem.Allocator) error{OutOfMemory}![]const u8 {
@@ -555,7 +582,7 @@ pub fn solutionToString(solution: Solution, allocator: std.mem.Allocator) error{
         const key_str = e.key_ptr.*;
         const val_str = try e.value_ptr.*.toString(allocator);
         defer allocator.free(val_str);
-        const next = try std.fmt.allocPrint(allocator, "{s}\n{s}: {s};", .{full, key_str, val_str});
+        const next = try std.fmt.allocPrint(allocator, "{s}\n{s}: {s};", .{ full, key_str, val_str });
         allocator.free(full);
         full = next;
     }
@@ -565,16 +592,17 @@ pub fn solutionToString(solution: Solution, allocator: std.mem.Allocator) error{
 
 // testing utilities
 
-pub const EqualityPattern = []const struct {ast.Value, ast.Value};
+pub const EqualityPattern = []const struct { ast.Value, ast.Value };
 
 /// tests that a set of base-case equality pairs exists somewhere within the solution stream
+/// by base-case, I mean values are numbers or objects without children
 pub fn containsEqualityPattern(stream: SubstitutionStream, pattern: EqualityPattern, obj: ast.Object, env: ast.Program) error{OutOfMemory}!bool {
     var it = stream.iterator();
     next_substitution: while (it.next()) |s| {
         for (pattern) |pair| {
             const v0 = try s.normalize(pair[0], obj, env);
             const v1 = try s.normalize(pair[1], obj, env);
-            if (! ast.valuesEqual(v0, v1)) {
+            if (!ast.valuesEqual(v0, v1)) {
                 continue :next_substitution;
             }
         }
@@ -640,7 +668,6 @@ test "Substitution unify" {
     try expect(try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "e", "c" } }, examples.f, examples.abcdef_program));
     try expect(!try s.unify(.{ .number = 6.0 }, .{ .path = &.{ "d", "e", "c" } }, examples.f, examples.abcdef_program));
 }
-
 test "SubstitutionStream" {
     const s0: *Substitution = try .create(std.testing.allocator);
     const s1: *Substitution = try .create(std.testing.allocator);
@@ -676,14 +703,20 @@ test "SubstitutionStream" {
 
 test "Solver" {
 
+    // test basic datatypes
+    var basic_datatypes_solution = try solve(examples.basic_datatypes_program, std.testing.allocator);
+    defer deinitSolution(&basic_datatypes_solution, std.testing.allocator);
+
+    try expect(try containsEqualityPattern(basic_datatypes_solution.get("BasicDatatypes").?, &.{ .{ .{ .path = &.{"number"} }, .{ .number = 5.1 } }, .{ .{ .path = &.{"boolean"} }, .{ .boolean = false } }, .{ .{ .path = &.{"string"} }, .{ .string = "abcdefg" } } }, examples.basic_datatypes, examples.basic_datatypes_program));
+
     // test junction
-    
+
     const empty_solution: Solution = .init(std.testing.allocator);
     var junction_stream = try solveObject(examples.junction, examples.junction_program, empty_solution, std.testing.allocator);
     defer junction_stream.deinit(std.testing.allocator);
 
     try expect(junction_stream.list.len() == 1);
-    
+
     // const junction_string = try junction_stream.toString(std.testing.allocator);
     // defer std.testing.allocator.free(junction_string);
     // std.debug.print("junction stream: {s}\n", .{junction_string});
@@ -698,7 +731,7 @@ test "Solver" {
     try expect(junction_solution.get("Junction").?.list.len() == 1);
 
     // test eqnum
-    
+
     var eqnum_solution = try solve(examples.eqnum_program, std.testing.allocator);
     defer deinitSolution(&eqnum_solution, std.testing.allocator);
 
@@ -706,7 +739,7 @@ test "Solver" {
     // defer std.testing.allocator.free(eqnum_solution_string);
     // std.debug.print("{s}\n", .{eqnum_solution_string});
 
-    try expect(try containsEqualityPattern(eqnum_solution.get("Eqnum").?, &.{.{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}, examples.eqnum, examples.eqnum_program));
+    try expect(try containsEqualityPattern(eqnum_solution.get("Eqnum").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, examples.eqnum, examples.eqnum_program));
 
     // test eq_junction
 
@@ -717,7 +750,7 @@ test "Solver" {
     // defer std.testing.allocator.free(eq_junction_string);
     // std.debug.print("{s}\n", .{eq_junction_string});
 
-    try expect(try containsEqualityPattern(eq_junction_solution.get("EqJunction").?, &.{.{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}, examples.eq_junction, examples.eq_junction_program));
+    try expect(try containsEqualityPattern(eq_junction_solution.get("EqJunction").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, examples.eq_junction, examples.eq_junction_program));
 
     // test abcdef
 
@@ -728,7 +761,7 @@ test "Solver" {
     // defer std.testing.allocator.free(abcdef_solution_string);
     // std.debug.print("{s}\n", .{abcdef_solution_string});
 
-    try expect(try containsEqualityPattern(abcdef_solution.get("F").?, &.{.{.{.path = &.{"a", "b", "c"}}, .{.path = &.{"d", "b", "c"}}}}, examples.f, examples.abcdef_program));
+    try expect(try containsEqualityPattern(abcdef_solution.get("F").?, &.{.{ .{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "b", "c" } } }}, examples.f, examples.abcdef_program));
 
     // test contradictory traits
     //
@@ -738,7 +771,6 @@ test "Solver" {
     // const contradictory_traits_solution_string = try solutionToString(contradictory_traits_solution, std.testing.allocator);
     // defer std.testing.allocator.free(contradictory_traits_solution_string);
     // std.debug.print("{s}\n", .{contradictory_traits_solution_string});
-    
-    try expect(contradictory_traits_solution.get("ContradictoryTraits").?.list.len() == 0);
 
+    try expect(contradictory_traits_solution.get("ContradictoryTraits").?.list.len() == 0);
 }

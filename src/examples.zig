@@ -2,6 +2,11 @@ const std = @import("std");
 
 const ast = @import("ast.zig");
 
+// all basic datatypes
+
+pub const basic_datatypes: ast.Object = .{ .name = "BasicDatatypes", .public_parameters = &.{ .{ .name = "number", .type = .{ .number = {} } }, .{ .name = "boolean", .type = .{ .boolean = {} } }, .{ .name = "string", .type = .{ .string = {} } } }, .private_parameters = &.{}, .constraints = &.{ .{ .equals = .{ .{ .path = &.{"number"} }, .{ .number = 5.1 } } }, .{ .equals = .{ .{ .path = &.{"boolean"} }, .{ .boolean = false } } }, .{ .equals = .{ .{ .path = &.{"string"} }, .{ .string = "abcdefg" } } } }, .traits = &.{} };
+pub const basic_datatypes_program = &.{basic_datatypes};
+
 // resistor line and square examples
 
 pub const junction: ast.Object = .{ .name = "Junction", .public_parameters = &.{}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{} };
@@ -79,23 +84,22 @@ pub const abcdef_program = &.{ b, a, d, f };
 
 // simple equals examples
 
-pub const eqnum: ast.Object = .{.name = "Eqnum", .public_parameters = &.{.{.name = "0", .type = .{.number = {}}}, .{.name = "1", .type = .{.number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}}, .traits = &.{}};
+pub const eqnum: ast.Object = .{ .name = "Eqnum", .public_parameters = &.{ .{ .name = "0", .type = .{ .number = {} } }, .{ .name = "1", .type = .{ .number = {} } } }, .private_parameters = &.{}, .constraints = &.{.{ .equals = .{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } } }}, .traits = &.{} };
 
 pub const eqnum_program = &.{eqnum};
 
-pub const eq_junction: ast.Object = .{.name = "EqJunction", .public_parameters = &.{.{.name = "0", .type = .{.object = "Junction"}}, .{.name = "1", .type = .{.object = "Junction"}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.path = &.{"1"}}}}}, .traits = &.{}};
+pub const eq_junction: ast.Object = .{ .name = "EqJunction", .public_parameters = &.{ .{ .name = "0", .type = .{ .object = "Junction" } }, .{ .name = "1", .type = .{ .object = "Junction" } } }, .private_parameters = &.{}, .constraints = &.{.{ .equals = .{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } } }}, .traits = &.{} };
 
-pub const eq_junction_program = &.{junction, eq_junction};
+pub const eq_junction_program = &.{ junction, eq_junction };
 
 // contradictory traits
 
-pub const contradictory_a: ast.Object = .{ .name = "ContradictoryA", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.number = 5}}}}, .traits = &.{}};
-pub const contradictory_b: ast.Object = .{ .name = "ContradictoryB", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{.{.equals = .{.{.path = &.{"0"}}, .{.number = 6}}}}, .traits = &.{}};
+pub const contradictory_a: ast.Object = .{ .name = "ContradictoryA", .public_parameters = &.{.{ .name = "0", .type = .{ .number = {} } }}, .private_parameters = &.{}, .constraints = &.{.{ .equals = .{ .{ .path = &.{"0"} }, .{ .number = 5 } } }}, .traits = &.{} };
+pub const contradictory_b: ast.Object = .{ .name = "ContradictoryB", .public_parameters = &.{.{ .name = "0", .type = .{ .number = {} } }}, .private_parameters = &.{}, .constraints = &.{.{ .equals = .{ .{ .path = &.{"0"} }, .{ .number = 6 } } }}, .traits = &.{} };
 
-pub const contradictory_traits: ast.Object = .{ .name = "ContradictoryTraits", .public_parameters = &.{.{.name = "0", .type = .{ .number = {}}}}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{"ContradictoryA", "ContradictoryB"}};
+pub const contradictory_traits: ast.Object = .{ .name = "ContradictoryTraits", .public_parameters = &.{.{ .name = "0", .type = .{ .number = {} } }}, .private_parameters = &.{}, .constraints = &.{}, .traits = &.{ "ContradictoryA", "ContradictoryB" } };
 
-pub const contradictory_traits_program = &.{contradictory_a, contradictory_b, contradictory_traits};
-
+pub const contradictory_traits_program = &.{ contradictory_a, contradictory_b, contradictory_traits };
 
 // tests
 

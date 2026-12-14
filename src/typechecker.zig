@@ -2,18 +2,20 @@ const std = @import("std");
 
 const ast = @import("ast.zig");
 
-const TypeError = error{ NumberIsNotObject, VariablePathNotFound, ObjectNotFound, NonUnifyableTypes, UnmatchingTraitType, NonNumberType };
+const TypeError = error{ BaseTypeIsNotObject, VariablePathNotFound, ObjectNotFound, NonUnifyableTypes, UnmatchingTraitType, NonNumberType };
 
 pub fn isSubtype(t0: ast.Type, t1: ast.Type, env: ast.Program) TypeError!bool {
     if (ast.typesEqual(t0, t1)) {
         return true;
-    } else if (t0 == .number and t1 == .object) {
+    } else if (t0 == .object and t1 != .object) {
         return false;
-    } else if (t0 == .object and t1 == .number) {
+    } else if (t0 != .object and t1 == .object) {
         return false;
     } else {
         switch (t0) {
             .number => unreachable,
+            .boolean => unreachable,
+            .string => unreachable,
             .object => |object_type| {
                 const obj = try ast.findObject(object_type, env);
                 for (obj.traits) |trait| {
@@ -35,6 +37,8 @@ fn typecheckParameters(parameters: []const (ast.Parameter), env: ast.Program) Ty
     for (parameters) |param| {
         switch (param.type) {
             .number => {},
+            .boolean => {},
+            .string => {},
             .object => |object_type| {
                 _ = try ast.findObject(object_type, env);
             },
