@@ -164,7 +164,7 @@ pub const Substitution = struct {
                     },
                     .object => |name| {
                         const o = ast.findObject(name, env) catch unreachable;
-                        if (o.public_parameters.len > 0) {
+                        if (o.public_parameters.size > 0) {
                             // not base type
                             return v;
                         } else {
@@ -235,17 +235,18 @@ pub const Substitution = struct {
                                 .object => |obj_name| {
                                     const obj_next = ast.findObject(obj_name, env) catch unreachable;
 
-                                    if (obj_next.public_parameters.len == 0) {
+                                    if (obj_next.public_parameters.size == 0) {
                                         try s.update(p0, v1);
                                         return true;
                                     }
 
-                                    for (obj_next.public_parameters) |param| {
+                                    var param_it = obj_next.public_parameters.keyIterator();
+                                    while (param_it.next()) |param| {
                                         var temp_arena: std.heap.ArenaAllocator = .init(s.allocator);
                                         defer temp_arena.deinit();
 
-                                        const p0_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p0, &.{param.name} });
-                                        const p1_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p1, &.{param.name} });
+                                        const p0_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p0, &.{param.*} });
+                                        const p1_ext = try std.mem.concat(temp_arena.allocator(), ast.Variable, &.{ p1, &.{param.*} });
                                         if (try s.unify(.{ .path = p0_ext }, .{ .path = p1_ext }, obj, env)) {
                                             continue;
                                         } else {
@@ -504,36 +505,50 @@ fn applyConstraint(st: *SubstitutionStream, c: ast.Constraint, obj: ast.Object, 
     }
 }
 
-fn loadChildObject(st: *SubstitutionStream, name: ast.Variable, obj_type: ast.ObjectType, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
-    if (solutions.get(obj_type)) |child_stream| {
-        var new_child_stream = try child_stream.dupe(allocator);
-        defer new_child_stream.deinit(allocator);
-        try new_child_stream.prependVariablePath(name);
-        try st.merge(new_child_stream, obj_ctx, env, allocator);
+fn loadChildObject(st: *SubstitutionStream, name: ast.Variable, obj_type: ast.ObjectType, solutions: *Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+    var child_stream: SubstitutionStream = undefined;
+    if (solutions.get(obj_type)) |found_child_stream| {
+        child_stream = found_child_stream;
+    } else if (env.get(obj_type)) |found_child_object| {
+            child_stream = try solveObject(found_child_object, env, solutions, allocator);
     } else {
         return SolverError.ObjectNotFound;
     }
+
+    var new_child_stream = try child_stream.dupe(allocator);
+    defer new_child_stream.deinit(allocator);
+    try new_child_stream.prependVariablePath(name);
+    try st.merge(new_child_stream, obj_ctx, env, allocator);
 }
 
-fn loadParameter(st: *SubstitutionStream, param: ast.Parameter, solutions: Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
-    switch (param.type) {
+fn loadParameter(st: *SubstitutionStream, param: ast.Variable, param_type: ast.Type, solutions: *Solution, obj_ctx: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!void {
+    switch (param_type) {
         .object => |ot| {
-            try loadChildObject(st, param.name, ot, solutions, obj_ctx, env, allocator);
+            try loadChildObject(st, param, ot, solutions, obj_ctx, env, allocator);
         },
         else => {},
     }
 }
 
-fn solveObject(obj: ast.Object, env: ast.Program, solutions: Solution, allocator: std.mem.Allocator) SolverError!SubstitutionStream {
+fn solveObject(obj: ast.Object, env: ast.Program, solutions: *Solution, allocator: std.mem.Allocator) SolverError!SubstitutionStream {
+    
+    // if object already solved, then all set
+    if (solutions.get(obj.name)) |stream| {
+        return stream;
+    }
+
     var stream: SubstitutionStream = .init;
     stream.append(try Substitution.create(allocator));
 
-    // load child objects
-    for (obj.public_parameters) |param| {
-        try loadParameter(&stream, param, solutions, obj, env, allocator);
+    // load child objects (this solves them if they're not solved yet)
+    var public_param_it = obj.public_parameters.iterator();
+    while (public_param_it.next()) |param| {
+        try loadParameter(&stream, param.key_ptr.*, param.value_ptr.*, solutions, obj, env, allocator);
     }
-    for (obj.private_parameters) |param| {
-        try loadParameter(&stream, param, solutions, obj, env, allocator);
+
+    var private_param_it = obj.private_parameters.iterator();
+    while (private_param_it.next()) |param| {
+        try loadParameter(&stream, param.key_ptr.*, param.value_ptr.*, solutions, obj, env, allocator);
     }
 
     // apply this object's constraints from list
@@ -546,11 +561,14 @@ fn solveObject(obj: ast.Object, env: ast.Program, solutions: Solution, allocator
     defer temp_allocator.deinit();
 
     for (obj.traits) |t| {
-        // const trait_obj = ast.findObject(t, env) catch return SolverError.ObjectNotFound;
-        const trait_stream = solutions.get(t) orelse return SolverError.ObjectNotFound;
+        const trait_obj = ast.findObject(t, env) catch return SolverError.ObjectNotFound;
+        const trait_stream = solutions.get(t) orelse try solveObject(trait_obj, env, solutions, allocator);
 
         try stream.merge(trait_stream, obj, env, allocator);
     }
+
+    // add solved object back to solutions
+    try solutions.put(obj.name, stream);
 
     return stream;
 }
@@ -559,8 +577,9 @@ pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Sol
     var object_solutions: Solution = .init(allocator);
 
     // std.debug.print("-----\n", .{});
-    for (program) |object| {
-        var stream = try solveObject(object, program, object_solutions, allocator);
+    var it = program.valueIterator();
+    while (it.next()) |object| {
+        var stream = try solveObject(object.*, program, &object_solutions, allocator);
 
         const solution_string = try stream.toString(allocator);
         defer allocator.free(solution_string);
@@ -661,12 +680,18 @@ test "Substitution unify" {
     var s: Substitution = .init(std.testing.allocator);
     defer s.deinit();
 
-    try expect(try s.unify(.{ .number = 5.0 }, .{ .number = 5.0 }, examples.f, examples.abcdef_program));
-    try expect(!try s.unify(.{ .number = 5.0 }, .{ .number = 6.0 }, examples.f, examples.abcdef_program));
-    try expect(try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .number = 5.0 }, examples.f, examples.abcdef_program));
-    try expect(!try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .number = 6.0 }, examples.f, examples.abcdef_program));
-    try expect(try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "e", "c" } }, examples.f, examples.abcdef_program));
-    try expect(!try s.unify(.{ .number = 6.0 }, .{ .path = &.{ "d", "e", "c" } }, examples.f, examples.abcdef_program));
+    var f = try examples.f(std.testing.allocator);
+    defer ast.deinitObject(&f, std.testing.allocator);
+
+    var abcdef_program = try examples.abcdefProgram(std.testing.allocator);
+    defer ast.deinitProgram(&abcdef_program, std.testing.allocator);
+
+    try expect(try s.unify(.{ .number = 5.0 }, .{ .number = 5.0 }, f, abcdef_program));
+    try expect(!try s.unify(.{ .number = 5.0 }, .{ .number = 6.0 }, f, abcdef_program));
+    try expect(try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .number = 5.0 }, f, abcdef_program));
+    try expect(!try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .number = 6.0 }, f, abcdef_program));
+    try expect(try s.unify(.{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "e", "c" } }, f, abcdef_program));
+    try expect(!try s.unify(.{ .number = 6.0 }, .{ .path = &.{ "d", "e", "c" } }, f, abcdef_program));
 }
 test "SubstitutionStream" {
     const s0: *Substitution = try .create(std.testing.allocator);
@@ -704,15 +729,27 @@ test "SubstitutionStream" {
 test "Solver" {
 
     // test basic datatypes
-    var basic_datatypes_solution = try solve(examples.basic_datatypes_program, std.testing.allocator);
+    
+    var basic_datatypes_program = try examples.basicDatatypesProgram(std.testing.allocator);
+    defer ast.deinitProgram(&basic_datatypes_program, std.testing.allocator);
+
+    var basic_datatypes_solution = try solve(basic_datatypes_program, std.testing.allocator);
     defer deinitSolution(&basic_datatypes_solution, std.testing.allocator);
 
-    try expect(try containsEqualityPattern(basic_datatypes_solution.get("BasicDatatypes").?, &.{ .{ .{ .path = &.{"number"} }, .{ .number = 5.1 } }, .{ .{ .path = &.{"boolean"} }, .{ .boolean = false } }, .{ .{ .path = &.{"string"} }, .{ .string = "abcdefg" } } }, examples.basic_datatypes, examples.basic_datatypes_program));
+    var basic_datatypes = try examples.basicDatatypes(std.testing.allocator);
+    defer ast.deinitObject(&basic_datatypes, std.testing.allocator);
+
+    try expect(try containsEqualityPattern(basic_datatypes_solution.get("BasicDatatypes").?, &.{ .{ .{ .path = &.{"number"} }, .{ .number = 5.1 } }, .{ .{ .path = &.{"boolean"} }, .{ .boolean = false } }, .{ .{ .path = &.{"string"} }, .{ .string = "abcdefg" } } }, basic_datatypes, basic_datatypes_program));
 
     // test junction
 
-    const empty_solution: Solution = .init(std.testing.allocator);
-    var junction_stream = try solveObject(examples.junction, examples.junction_program, empty_solution, std.testing.allocator);
+    var junction_solutions: Solution = .init(std.testing.allocator);
+    defer junction_solutions.deinit();
+
+    var junction_program = try examples.junctionProgram(std.testing.allocator);
+    defer ast.deinitProgram(&junction_program, std.testing.allocator);
+
+    var junction_stream = try solveObject(examples.junction, junction_program, &junction_solutions, std.testing.allocator);
     defer junction_stream.deinit(std.testing.allocator);
 
     try expect(junction_stream.list.len() == 1);
@@ -721,7 +758,7 @@ test "Solver" {
     // defer std.testing.allocator.free(junction_string);
     // std.debug.print("junction stream: {s}\n", .{junction_string});
 
-    var junction_solution = try solve(examples.junction_program, std.testing.allocator);
+    var junction_solution = try solve(junction_program, std.testing.allocator);
     defer deinitSolution(&junction_solution, std.testing.allocator);
 
     // const junction_solution_string = try solutionToString(junction_solution, std.testing.allocator);
@@ -731,41 +768,60 @@ test "Solver" {
     try expect(junction_solution.get("Junction").?.list.len() == 1);
 
     // test eqnum
+    
+    var eq_number_program = try examples.eqNumberProgram(std.testing.allocator);
+    defer ast.deinitProgram(&eq_number_program, std.testing.allocator);
 
-    var eqnum_solution = try solve(examples.eqnum_program, std.testing.allocator);
+    var eqnum_solution = try solve(eq_number_program, std.testing.allocator);
     defer deinitSolution(&eqnum_solution, std.testing.allocator);
 
     // const eqnum_solution_string = try solutionToString(eqnum_solution, std.testing.allocator);
     // defer std.testing.allocator.free(eqnum_solution_string);
     // std.debug.print("{s}\n", .{eqnum_solution_string});
+    
+    var eq_number = try examples.eqNumber(std.testing.allocator);
+    defer ast.deinitObject(&eq_number, std.testing.allocator);
 
-    try expect(try containsEqualityPattern(eqnum_solution.get("Eqnum").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, examples.eqnum, examples.eqnum_program));
+    try expect(try containsEqualityPattern(eqnum_solution.get("EqNumber").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, eq_number, eq_number_program));
 
     // test eq_junction
 
-    var eq_junction_solution = try solve(examples.eq_junction_program, std.testing.allocator);
+    var eq_junction_program = try examples.eqJunctionProgram(std.testing.allocator);
+    defer ast.deinitProgram(&eq_junction_program, std.testing.allocator);
+
+    var eq_junction_solution = try solve(eq_junction_program, std.testing.allocator);
     defer deinitSolution(&eq_junction_solution, std.testing.allocator);
 
     // const eq_junction_string = try solutionToString(eq_junction_solution, std.testing.allocator);
     // defer std.testing.allocator.free(eq_junction_string);
     // std.debug.print("{s}\n", .{eq_junction_string});
 
-    try expect(try containsEqualityPattern(eq_junction_solution.get("EqJunction").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, examples.eq_junction, examples.eq_junction_program));
+    var eq_junction = try examples.eqJunction(std.testing.allocator);
+    defer ast.deinitObject(&eq_junction, std.testing.allocator);
+
+    try expect(try containsEqualityPattern(eq_junction_solution.get("EqJunction").?, &.{.{ .{ .path = &.{"0"} }, .{ .path = &.{"1"} } }}, eq_junction, eq_junction_program));
 
     // test abcdef
 
-    var abcdef_solution = try solve(examples.abcdef_program, std.testing.allocator);
+    var abcdef_program = try examples.abcdefProgram(std.testing.allocator);
+    defer ast.deinitProgram(&abcdef_program, std.testing.allocator);
+
+    var abcdef_solution = try solve(abcdef_program, std.testing.allocator);
     defer deinitSolution(&abcdef_solution, std.testing.allocator);
 
     // const abcdef_solution_string = try solutionToString(abcdef_solution, std.testing.allocator);
     // defer std.testing.allocator.free(abcdef_solution_string);
     // std.debug.print("{s}\n", .{abcdef_solution_string});
+    
+    var f = try examples.f(std.testing.allocator);
+    defer ast.deinitObject(&f, std.testing.allocator);
 
-    try expect(try containsEqualityPattern(abcdef_solution.get("F").?, &.{.{ .{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "b", "c" } } }}, examples.f, examples.abcdef_program));
+    try expect(try containsEqualityPattern(abcdef_solution.get("F").?, &.{.{ .{ .path = &.{ "a", "b", "c" } }, .{ .path = &.{ "d", "b", "c" } } }}, f, abcdef_program));
 
     // test contradictory traits
-    //
-    var contradictory_traits_solution = try solve(examples.contradictory_traits_program, std.testing.allocator);
+    var contradictory_traits_program = try examples.contradictoryTraitsProgram(std.testing.allocator);
+    defer ast.deinitProgram(&contradictory_traits_program, std.testing.allocator);
+    var contradictory_traits_solution = try solve(contradictory_traits_program, std.testing.allocator);
     defer deinitSolution(&contradictory_traits_solution, std.testing.allocator);
 
     // const contradictory_traits_solution_string = try solutionToString(contradictory_traits_solution, std.testing.allocator);

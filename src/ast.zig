@@ -130,59 +130,77 @@ pub fn valueToString(v: Value, allocator: std.mem.Allocator) error{OutOfMemory}!
     }
 }
 
+// parmaeters
+pub const Parameters = std.StringHashMapUnmanaged(Type);
+
 // constraints
 pub const Constraint = union(enum) { equals: struct { Value, Value } };
 
-// parameters
-pub const Parameter = struct { name: Variable, type: Type };
-
 // object definitions
-pub const Object = struct { name: ObjectType, public_parameters: []const Parameter, private_parameters: []const Parameter, constraints: []const Constraint, traits: []const ObjectType };
+pub const Object = struct {
+    name: ObjectType,
+    public_parameters: Parameters,
+    private_parameters: Parameters,
+    constraints: []const Constraint,
+    traits: []const ObjectType
+};
+
+pub fn deinitObject(obj: *Object, allocator: std.mem.Allocator) void {
+    obj.public_parameters.deinit(allocator);
+    obj.private_parameters.deinit(allocator);
+}
 
 // programs
-pub const Program = []const (Object);
+pub const Program = std.StringHashMapUnmanaged(Object);
+
+pub fn deinitProgram(prgm: *Program, allocator: std.mem.Allocator) void {
+    var it = prgm.valueIterator();
+    while (it.next()) |obj| {
+        deinitObject(obj, allocator);
+    }
+    prgm.deinit(allocator);
+}
+
+pub fn programPut(allocator: std.mem.Allocator, p: *Program, o: Object) error{OutOfMemory}!void{
+    try p.put(allocator, o.name, o);
+}
 
 // helper functions
 
 const LookupError = error{ VariablePathNotFound, BaseTypeIsNotObject, ObjectNotFound };
 
 pub fn findObject(object_type: ObjectType, env: Program) LookupError!Object {
-    for (env) |obj| {
-        if (std.mem.eql(u8, object_type, obj.name)) {
-            return obj;
-        }
+    if (env.get(object_type)) |obj| {
+        return obj;
+    } else {
+        return LookupError.ObjectNotFound;
     }
-    return LookupError.ObjectNotFound;
 }
 
-fn findParameter(name: Variable, obj: Object) LookupError!Parameter {
+pub fn findParameterType(name: Variable, obj: Object) LookupError!Type {
     // std.debug.print("{s} in {s}\n", .{name, obj.name});
-    for (obj.public_parameters) |param| {
-        if (std.mem.eql(u8, name, param.name)) {
-            return param;
-        }
+    if (obj.public_parameters.get(name)) |typ| {
+        return typ;
+    } else if (obj.private_parameters.get(name)) |typ| {
+        return typ;
+    } else {
+        return LookupError.VariablePathNotFound;
     }
-    for (obj.private_parameters) |param| {
-        if (std.mem.eql(u8, name, param.name)) {
-            return param;
-        }
-    }
-    return LookupError.VariablePathNotFound;
 }
 
 pub fn lookupVariablePathType(vp: VariablePath, obj: Object, env: Program) LookupError!Type {
     if (vp.len == 0) {
         return .{ .object = obj.name };
     } else {
-        const param = try findParameter(vp[0], obj);
-        switch (param.type) {
+        const param_type = try findParameterType(vp[0], obj);
+        switch (param_type) {
             .object => |object_type| {
                 return try lookupVariablePathType(vp[1..], try findObject(object_type, env), env);
             },
             else => {
                 if (vp.len == 1) {
                     // if do not need to descend any further into path
-                    return param.type;
+                    return param_type;
                 } else {
                     // otherwise cannot descend further into path
                     return LookupError.BaseTypeIsNotObject;
@@ -254,7 +272,14 @@ test "valuesEqual" {
 }
 
 test "lookup resistor junction" {
-    try expect(typesEqual(try lookupVariablePathType(&.{"0"}, examples.resistor, examples.resistor_square_program), .{ .object = "Junction" }));
+    
+    var resistor = try examples.resistor(std.testing.allocator);
+    defer deinitObject(&resistor, std.testing.allocator);
+
+    var resistor_square_program = try examples.resistorSquareProgram(std.testing.allocator);
+    defer deinitProgram(&resistor_square_program, std.testing.allocator);
+
+    try expect(typesEqual(try lookupVariablePathType(&.{"0"}, resistor, resistor_square_program), .{ .object = "Junction" }));
 }
 
 test "valueToString" {

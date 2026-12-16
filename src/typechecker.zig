@@ -33,9 +33,10 @@ fn unifyableTypes(t0: ast.Type, t1: ast.Type, env: ast.Program) TypeError!bool {
     return (try isSubtype(t0, t1, env)) or (try isSubtype(t1, t0, env));
 }
 
-fn typecheckParameters(parameters: []const (ast.Parameter), env: ast.Program) TypeError!void {
-    for (parameters) |param| {
-        switch (param.type) {
+fn typecheckParameters(parameters: ast.Parameters, env: ast.Program) TypeError!void {
+    var it = parameters.valueIterator();
+    while (it.next()) |param_type| {
+        switch (param_type.*) {
             .number => {},
             .boolean => {},
             .string => {},
@@ -63,9 +64,11 @@ fn typecheckConstraints(obj: ast.Object, env: ast.Program) TypeError!void {
 fn typecheckTraits(obj: ast.Object, env: ast.Program) TypeError!void {
     for (obj.traits) |trait| {
         const trait_obj = try ast.findObject(trait, env);
-        for (trait_obj.public_parameters) |public_param| {
-            const obj_param_type = try ast.lookupVariablePathType(&.{public_param.name}, obj, env);
-            if (!ast.typesEqual(public_param.type, obj_param_type)) {
+
+        var it = trait_obj.public_parameters.iterator();
+        while (it.next()) |public_param| {
+            const obj_param_type = try ast.lookupVariablePathType(&.{public_param.key_ptr.*}, obj, env);
+            if (!ast.typesEqual(public_param.value_ptr.*, obj_param_type)) {
                 return TypeError.UnmatchingTraitType;
             }
         }
@@ -80,8 +83,9 @@ fn typecheckObject(obj: ast.Object, env: ast.Program) TypeError!void {
 }
 
 pub fn typecheckProgram(program: ast.Program) TypeError!void {
-    for (program, 0..) |obj, idx| {
-        try typecheckObject(obj, program[0..idx]);
+    var it = program.valueIterator();
+    while (it.next()) |obj| {
+        try typecheckObject(obj.*, program);
     }
 }
 
@@ -95,28 +99,60 @@ test {
 }
 
 test "resistor square example program typechecks" {
-    try typecheckProgram(examples.resistor_square_program);
+    var resistor_square_program = try examples.resistorSquareProgram(std.testing.allocator);
+    defer ast.deinitProgram(&resistor_square_program, std.testing.allocator);
+
+    try typecheckProgram(resistor_square_program);
 }
 
 test "small resistor lines typecheck" {
+    // nResistorLine allocates strings, hard to tell which are allocated vs static for deinitialization
+    // so just cut the gordian knot by using an arena allocator
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const one_resistor_line = try examples.nResistorLine(allocator, 1);
+    const resistor = try examples.resistor(allocator);
+    // defer ast.deinitObject(&resistor, allocator);
 
-    try typecheckProgram(&.{ examples.junction, examples.resistor, one_resistor_line });
+    const one_resistor_line = try examples.nResistorLine(allocator, 1);
+    // defer ast.deinitObject(&one_resistor_line, allocator);
+
+    var one_resistor_line_program: ast.Program = .empty;
+    // defer one_resistor_line_program.deinit(allocator);
+    try ast.programPut(allocator, &one_resistor_line_program, examples.junction);
+    try ast.programPut(allocator, &one_resistor_line_program, resistor);
+    try ast.programPut(allocator, &one_resistor_line_program, one_resistor_line);
+
+    try typecheckProgram(one_resistor_line_program);
 
     const five_resistor_line = try examples.nResistorLine(allocator, 5);
-    try typecheckProgram(&.{ examples.junction, examples.resistor, five_resistor_line });
+    // defer ast.deinitObject(&five_resistor_line, allocator);
+
+    var five_resistor_line_program: ast.Program = .empty;
+    // defer five_resistor_line_program.deinit(allocator);
+    try ast.programPut(allocator, &five_resistor_line_program, examples.junction);
+    try ast.programPut(allocator, &five_resistor_line_program, resistor);
+    try ast.programPut(allocator, &five_resistor_line_program, five_resistor_line);
+    try typecheckProgram(five_resistor_line_program);
 }
 
 test "big resistor line typechecks" {
 
-    // var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    // defer arena.deinit();
-    // const allocator = arena.allocator();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
-    // const big_resistor_line = try examples.nResistorLine(allocator, 250000);
-    // try typecheckProgram(&.{examples.junction, examples.resistor, big_resistor_line});
+    const resistor = try examples.resistor(allocator);
+    // defer deinitObject(&resistor, allocator);
+
+    const big_resistor_line = try examples.nResistorLine(allocator, 250000);
+    // defer deinitObject(big_resistor_line, allocator);
+
+    var big_resistor_line_program: ast.Program = .empty;
+    try ast.programPut(allocator, &big_resistor_line_program, examples.junction);
+    try ast.programPut(allocator, &big_resistor_line_program, resistor);
+    try ast.programPut(allocator, &big_resistor_line_program, big_resistor_line);
+
+    try typecheckProgram(big_resistor_line_program);
 }
