@@ -291,6 +291,7 @@ pub const Substitution = struct {
 
         // hashmap from old allocated path two new allocated path
         var new_allocated_paths: std.HashMap(ast.VariablePath, ast.VariablePath, VariablePathContext, std.hash_map.default_max_load_percentage) = .init(self.allocator);
+        defer new_allocated_paths.deinit();
 
         // new map with renamed values
         // cannot modify default map in-place b/c invalidates iterator
@@ -530,6 +531,55 @@ fn loadParameter(st: *SubstitutionStream, param: ast.Variable, param_type: ast.T
     }
 }
 
+const VariablePathSet = std.HashMapUnmanaged(ast.VariablePath, void, VariablePathContext, std.hash_map.default_max_load_percentage);
+
+pub fn deinitVariablePathSet(s: *VariablePathSet, allocator: std.mem.Allocator) void {
+    var it = s.keyIterator();
+    while (it.next()) |vp_ptr| {
+        allocator.free(vp_ptr.*);
+    }
+
+    s.deinit(allocator);
+}
+
+fn collectPublicVariablePaths(obj: ast.Object, env: ast.Program, allocator: std.mem.Allocator) SolverError!VariablePathSet {
+
+    var found_paths: VariablePathSet = .empty;
+    
+    // if no public or private parameters, then this is a leaf object
+    if (obj.public_parameters.size == 0 and obj.private_parameters.size == 0) {
+        try found_paths.put(allocator, try allocator.dupe(ast.Variable, &.{}), {});
+
+        return found_paths;
+    }
+
+    // otherwise iterate and descend over public parameters
+    var param_it = obj.public_parameters.iterator();
+    while (param_it.next()) |entry| {
+        switch (entry.value_ptr.*) {
+            .object => |o| {
+                const new_obj = ast.findObject(o, env) catch return SolverError.ObjectNotFound;
+                var vps = try collectPublicVariablePaths(new_obj, env, allocator);
+                defer deinitVariablePathSet(&vps, allocator);
+
+                // prepend object name to variable paths
+                var vp_it = vps.keyIterator();
+                while (vp_it.next()) |vp| {
+                    const new_vp = try std.mem.concat(allocator, ast.Variable, &.{&.{entry.key_ptr.*}, vp.*});
+
+                    try found_paths.put(allocator, new_vp, {});
+                }
+            },
+            else => {
+                const new_vp = try allocator.dupe(ast.Variable, &.{entry.key_ptr.*});
+                try found_paths.put(allocator, new_vp, {});
+            }
+        }
+    }
+
+    return found_paths;
+}
+
 fn solveObject(obj: ast.Object, env: ast.Program, solutions: *Solution, allocator: std.mem.Allocator) SolverError!SubstitutionStream {
     
     // if object already solved, then all set
@@ -567,10 +617,40 @@ fn solveObject(obj: ast.Object, env: ast.Program, solutions: *Solution, allocato
         try stream.merge(trait_stream, obj, env, allocator);
     }
 
-    // add solved object back to solutions
-    try solutions.put(obj.name, stream);
+    // project onto just public parameters (and minimum needed private ones)
+    // TODO
 
-    return stream;
+    var public_paths = try collectPublicVariablePaths(obj, env, allocator);
+    defer deinitVariablePathSet(&public_paths, allocator);
+
+    var new_stream: SubstitutionStream = .init;
+
+    var stream_it = stream.iterator();
+    while (stream_it.next()) |subst| {
+        var new_subst: *Substitution = try .create(allocator);
+
+        var public_paths_it = public_paths.keyIterator();
+        while (public_paths_it.next()) |public_path_ptr| {
+            const val = try subst.lookup(public_path_ptr.*);
+            try new_subst.update(public_path_ptr.*, val);
+
+            // lookup will walk the tree, so the value is guaranteed to be a leaf
+            // so just need to put in the value if it is a leaf
+            if (val == .path) {
+                try new_subst.update(val.path, val);
+            }
+        }
+
+        // append substitution
+        new_stream.append(new_subst);
+    }
+
+    stream.deinit(allocator);
+
+    // add solved object back to solutions
+    try solutions.put(obj.name, new_stream);
+
+    return new_stream;
 }
 
 pub fn solve(program: ast.Program, allocator: std.mem.Allocator) SolverError!Solution {

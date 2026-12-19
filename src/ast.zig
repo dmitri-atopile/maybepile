@@ -251,6 +251,7 @@ test "typesEqual" {
     try expect(!typesEqual(.{ .object = "Resistor" }, .{ .string = {} }));
 }
 
+
 test "variablePathsEqual" {
     try expect(variablePathsEqual(&.{ "a", "b", "c" }, &.{ "a", "b", "c" }));
     try expect(!variablePathsEqual(&.{ "a", "b", "c" }, &.{ "x", "y", "z" }));
