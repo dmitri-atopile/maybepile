@@ -618,7 +618,6 @@ fn solveObject(obj: ast.Object, env: ast.Program, solutions: *Solution, allocato
     }
 
     // project onto just public parameters (and minimum needed private ones)
-    // TODO
 
     var public_paths = try collectPublicVariablePaths(obj, env, allocator);
     defer deinitVariablePathSet(&public_paths, allocator);
@@ -631,13 +630,14 @@ fn solveObject(obj: ast.Object, env: ast.Program, solutions: *Solution, allocato
 
         var public_paths_it = public_paths.keyIterator();
         while (public_paths_it.next()) |public_path_ptr| {
-            const val = try subst.lookup(public_path_ptr.*);
-            try new_subst.update(public_path_ptr.*, val);
+            if (subst.map.get(public_path_ptr.*)) |val| {
+                // only add to new substitution if it exists in the old one
+                // make sure to normalize, to walk the full path
+                try new_subst.update(public_path_ptr.*, try subst.normalize(val, obj, env));
 
-            // lookup will walk the tree, so the value is guaranteed to be a leaf
-            // so just need to put in the value if it is a leaf
-            if (val == .path) {
-                try new_subst.update(val.path, val);
+                // normalize will walk the tree, so the value is guaranteed to be a leaf
+                // if it's a path, looking it up will automatically create p -> p
+                // so don't need to explicitly copy the path value
             }
         }
 
